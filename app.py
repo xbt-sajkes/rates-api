@@ -112,8 +112,8 @@ def with_change(rate, prev):
     if old and old["rate"]:
         diff = rate["rate"] - old["rate"]
         item["prev_rate"] = old["rate"]
-        item["change"] = round(diff, 4)
-        item["change_pct"] = round(diff / old["rate"] * 100, 3)
+        item["change"] = round(diff, 4) + 0.0          # + 0.0 прибирає "-0.0"
+        item["change_pct"] = round(diff / old["rate"] * 100, 3) + 0.0
     else:
         item["prev_rate"] = item["change"] = item["change_pct"] = None
     return item
@@ -272,8 +272,8 @@ def rate_history(req):
         "min": min(values), "max": max(values),
         "avg": round(sum(values) / len(values), 4),
         "first": first, "last": last,
-        "change": round(last - first, 4),
-        "change_pct": round((last - first) / first * 100, 3) if first else None,
+        "change": round(last - first, 4) + 0.0,        # + 0.0 прибирає "-0.0"
+        "change_pct": round((last - first) / first * 100, 3) + 0.0 if first else None,
     }
     return 200, {"meta": meta, "code": code, "days": days,
                  "count": len(points), "stats": stats, "points": points}
