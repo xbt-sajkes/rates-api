@@ -71,7 +71,7 @@ class ApiTest(unittest.TestCase):
 
     # ---------- службові ----------
     def test_service_endpoints_are_public(self):
-        for path in ("/", "/version", "/health"):
+        for path in ("/", "/version", "/health"):  # POST /register теж публічний, див. нижче
             status, _ = self.call("GET", path, key=None)
             self.assertEqual(status, 200, path)
         _, v = self.call("GET", "/version", key=None)
@@ -146,6 +146,33 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/alerts/abc")[0], 400)
         self.assertEqual(self.call("GET", "/nothing")[0], 404)
         self.assertEqual(self.call("PUT", "/alerts")[0], 405)
+
+    # ---------- реєстрація і окремі дані користувачів ----------
+    def test_register_and_isolation(self):
+        app.REGISTER_LIMIT = 100
+        s, r = self.call("POST", "/register", {"name": "ivan"}, key=None)
+        self.assertEqual(s, 201)
+        ivan = r["api_key"]
+        self.assertEqual(self.call("GET", "/me", key=ivan)[1]["api_key_name"], "ivan")
+        self.assertEqual(self.call("POST", "/register", {"name": "ivan"}, key=None)[0], 409)
+        self.assertEqual(self.call("POST", "/register", {"name": "a b"}, key=None)[0], 400)
+        self.assertEqual(self.call("POST", "/register", {}, key=None)[0], 400)
+        # сповіщення одного користувача не видно іншому
+        _, a = self.call("POST", "/alerts", {"code": "USD", "condition": "below", "target": 30})
+        self.assertEqual(self.call("GET", f"/alerts/{a['id']}", key=ivan)[0], 404)
+        self.assertEqual(self.call("DELETE", f"/alerts/{a['id']}", key=ivan)[0], 404)
+        self.assertEqual(self.call("GET", "/alerts", key=ivan)[1]["count"], 0)
+        self.assertEqual(self.call("GET", f"/alerts/{a['id']}")[0], 200)
+        # видалення облікового запису: ключ більше не працює
+        self.assertEqual(self.call("DELETE", "/me", key=ivan)[0], 200)
+        self.assertEqual(self.call("GET", "/me", key=ivan)[0], 401)
+
+    def test_register_rate_limit(self):
+        app.REGISTER_LIMIT = 2
+        app._registrations.clear()
+        codes = [self.call("POST", "/register", {"name": f"user{i}"}, key=None)[0] for i in range(3)]
+        self.assertEqual(codes, [201, 201, 429])
+        app.REGISTER_LIMIT = 100
 
     # ---------- недоступність НБУ ----------
     def test_nbu_down_without_cache_gives_503(self):

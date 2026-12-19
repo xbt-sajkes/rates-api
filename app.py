@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,10 +33,14 @@ ALLOWED_ORIGINS = os.environ.get(
     "https://serhii-menok.politechlinux.webuniverseua.com",
 ).split(",")
 MAX_BODY = 64 * 1024
+MAX_USERS = int(os.environ.get("MAX_USERS", "500"))       # скільки всього ключів можна мати
+REGISTER_LIMIT = int(os.environ.get("REGISTER_LIMIT", "5"))  # реєстрацій з однієї IP-адреси за годину
 STARTED_AT = time.time()
 CONDITIONS = {"above": "вище", "below": "нижче"}
 
 store = DataStore(DATA_FILE)
+_registrations = {}          # IP-адреса -> список часів реєстрації (для обмеження частоти)
+_reg_lock = threading.Lock()
 
 
 def detect_git_commit():
@@ -65,11 +70,12 @@ class ApiError(Exception):
 
 
 class Request:
-    def __init__(self, params, query, body, key_name):
+    def __init__(self, params, query, body, key_name, client_ip=None):
         self.params = params        # з шляху: /alerts/{id} -> {"id": "5"}
         self.query = query          # з рядка запиту: ?q=abc -> {"q": "abc"}
         self.body = body            # розібраний JSON тіла
-        self.key_name = key_name    # ім'я ключа, яким автентифіковано запит
+        self.key_name = key_name    # ім'я ключа (користувача), яким автентифіковано запит
+        self.client_ip = client_ip  # IP клієнта (від Nginx у заголовку X-Real-IP)
 
 
 ROUTES = []
@@ -134,7 +140,7 @@ def alert_id(req):
 
 
 def require_alert(req):
-    alert = store.get_alert(alert_id(req))
+    alert = store.get_alert(req.key_name, alert_id(req))
     if alert is None:
         raise ApiError(404, "Сповіщення не знайдено")
     return alert
@@ -217,11 +223,39 @@ def health(req):
     }
 
 
+@route("POST", "/register", 'Реєстрація нового користувача, тіло {"name": "ivan"}; ключ показується один раз', public=True)
+def register(req):
+    name = (req.body or {}).get("name")
+    if not isinstance(name, str) or not auth.NAME_RE.fullmatch(name.strip()):
+        raise ApiError(400, "Ім'я користувача: від 3 до 32 символів — латинські літери, цифри, _ або -")
+    name = name.strip()
+    now = time.time()
+    with _reg_lock:
+        recent = [t for t in _registrations.get(req.client_ip, []) if now - t < 3600]
+        if len(recent) >= REGISTER_LIMIT:
+            raise ApiError(429, "Забагато реєстрацій з вашої адреси. Спробуйте через годину")
+        if auth.count() >= MAX_USERS:
+            raise ApiError(403, "Досягнуто ліміт користувачів сервісу")
+        key = auth.register(name)
+        if key is None:
+            raise ApiError(409, f"Користувач {name} вже існує, оберіть інше ім'я")
+        _registrations[req.client_ip] = recent + [now]
+    return 201, {"name": name, "api_key": key,
+                 "note": "Збережіть ключ: повторно він не показується"}
+
+
 # ===================== основні ендпоінти (з ключем) =====================
 
-@route("GET", "/me", "Ім'я, група і ключ, яким зроблено запит")
+@route("GET", "/me", "Ім'я користувача (ключа), автор і група")
 def me(req):
-    return 200, {"name": "Сергій Меньок", "group": "КІСК-12", "api_key_name": req.key_name}
+    return 200, {"api_key_name": req.key_name, "author": "Сергій Меньок", "group": "КІСК-12"}
+
+
+@route("DELETE", "/me", "Видалити свій обліковий запис: ключ, обрані валюти і сповіщення")
+def delete_me(req):
+    auth.revoke(req.key_name)
+    store.delete_user(req.key_name)
+    return 200, {"deleted": req.key_name}
 
 
 # ---------- курси ----------
@@ -231,7 +265,7 @@ def list_rates(req):
     rates, meta = rates_or_503()
     prev, prev_date = nbu.previous_rates(rates)
     meta = {**meta, "prev_date": prev_date}
-    favs = {f["code"] for f in store.favorites()}
+    favs = {f["code"] for f in store.favorites(req.key_name)}
     items = [{**with_change(r, prev), "favorite": r["code"] in favs}
              for r in sorted(rates.values(), key=lambda r: r["code"])]
     q = req.query.get("q")
@@ -307,7 +341,7 @@ def list_favorites(req):
     rates, meta = rates_soft()
     prev = nbu.previous_rates(rates)[0] if rates else None
     items = []
-    for f in store.favorites():
+    for f in store.favorites(req.key_name):
         r = (rates or {}).get(f["code"])
         items.append({**f, **(with_change(r, prev) if r else {"rate": None})})
     return 200, {"meta": meta, "count": len(items), "favorites": items}
@@ -319,7 +353,7 @@ def add_favorite(req):
     rates, _ = rates_soft()
     if rates is not None and code not in rates:
         raise ApiError(404, f"Валюту {code} не знайдено в курсах НБУ")
-    item = store.add_favorite(code)
+    item = store.add_favorite(req.key_name, code)
     if item is None:
         raise ApiError(409, f"Валюта {code} вже в обраних")
     return 201, item
@@ -328,7 +362,7 @@ def add_favorite(req):
 @route("DELETE", "/favorites/{code}", "Прибрати валюту з обраних")
 def remove_favorite(req):
     code = req.params["code"].upper()
-    if not store.remove_favorite(code):
+    if not store.remove_favorite(req.key_name, code):
         raise ApiError(404, f"Валюти {code} немає в обраних")
     return 200, {"deleted": code}
 
@@ -338,7 +372,7 @@ def remove_favorite(req):
 @route("GET", "/alerts", "Сповіщення про курс: поточний курс і ознака reached (спрацювало)")
 def list_alerts(req):
     rates, meta = rates_soft()
-    items = [alert_with_status(a, rates) for a in store.alerts()]
+    items = [alert_with_status(a, rates) for a in store.alerts(req.key_name)]
     return 200, {"meta": meta, "count": len(items),
                  "reached": sum(1 for a in items if a["reached"]), "alerts": items}
 
@@ -349,7 +383,7 @@ def create_alert(req):
     rates, _ = rates_soft()
     if rates is not None and f["code"] not in rates:
         raise ApiError(404, f"Валюту {f['code']} не знайдено в курсах НБУ")
-    alert = store.create_alert(f["code"], f["condition"], f["target"], f.get("comment", ""))
+    alert = store.create_alert(req.key_name, f["code"], f["condition"], f["target"], f.get("comment", ""))
     return 201, alert_with_status(alert, rates)
 
 
@@ -366,12 +400,12 @@ def update_alert(req):
     rates, _ = rates_soft()
     if "code" in f and rates is not None and f["code"] not in rates:
         raise ApiError(404, f"Валюту {f['code']} не знайдено в курсах НБУ")
-    return 200, alert_with_status(store.update_alert(alert_id(req), **f), rates)
+    return 200, alert_with_status(store.update_alert(req.key_name, alert_id(req), **f), rates)
 
 
 @route("DELETE", "/alerts/{id}", "Видалити сповіщення")
 def delete_alert(req):
-    if not store.delete_alert(alert_id(req)):
+    if not store.delete_alert(req.key_name, alert_id(req)):
         raise ApiError(404, "Сповіщення не знайдено")
     return 200, {"deleted": alert_id(req)}
 
@@ -422,7 +456,8 @@ class Handler(BaseHTTPRequestHandler):
                     if key_name is None:
                         raise ApiError(401, "Відсутній або неправильний ключ API (заголовок X-API-Key)")
                 body = self.read_json() if method in ("POST", "PUT") else None
-                status, data = r["handler"](Request(m.groupdict(), query, body, key_name))
+                ip = self.headers.get("X-Real-IP") or self.client_address[0]
+                status, data = r["handler"](Request(m.groupdict(), query, body, key_name, ip))
             except ApiError as e:
                 status, data = e.status, {"error": e.message}
             except Exception:

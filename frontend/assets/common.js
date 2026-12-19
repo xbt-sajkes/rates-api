@@ -86,7 +86,12 @@ function renderShell(activeId) {
             <input class="input" id="keyInput" type="password" autocomplete="off" placeholder="Вставте ключ">
             <button class="btn" id="keySave">OK</button>
           </div>
-          <p>Ключ зберігається лише у вашому браузері. Створюється на сервері командою <code>python3 auth.py new &lt;ім'я&gt;</code>.</p>
+          <p>Ключ зберігається лише у вашому браузері.</p>
+          <div class="keylinks">
+            <button class="linkbtn" id="openReg">Немає ключа? Створити користувача</button>
+            <button class="linkbtn" id="logout" hidden>Вийти</button>
+            <button class="linkbtn danger" id="delAcc" hidden>Видалити обліковий запис</button>
+          </div>
         </div>
       </div>
     </div>`;
@@ -104,6 +109,72 @@ function renderShell(activeId) {
   const t = document.createElement("div");
   t.id = "toast"; t.className = "toast";
   document.body.append(t);
+
+  // ---------- вікно реєстрації ----------
+  const modal = document.createElement("div");
+  modal.className = "modal"; modal.id = "regModal"; modal.hidden = true;
+  modal.innerHTML = `
+    <div class="modal-box" role="dialog" aria-labelledby="regTitle">
+      <button class="modal-x" id="regClose" title="Закрити">✕</button>
+      <div id="regStep1">
+        <h2 id="regTitle">Новий користувач</h2>
+        <p class="muted small">Придумайте ім'я — сервер створить для вас особистий ключ API. У кожного користувача свої обрані валюти і сповіщення.</p>
+        <label class="small muted" for="regName" style="font-weight:700">Ім'я користувача</label>
+        <div class="row" style="margin-top:6px">
+          <input class="input" id="regName" maxlength="32" placeholder="наприклад, serhii" autocomplete="off">
+          <button class="btn" id="regGo">Створити</button>
+        </div>
+        <p class="muted small" style="margin:8px 0 0">3–32 символи: латинські літери, цифри, _ або -</p>
+        <p class="regerr" id="regErr"></p>
+      </div>
+      <div id="regStep2" hidden>
+        <h2>Готово, <span id="regWho"></span>!</h2>
+        <p class="small">Ваш ключ API. <b>Збережіть його</b> (наприклад, у менеджері паролів): повторно він не показується. На цьому пристрої сайт уже запам'ятав ключ.</p>
+        <div class="keyshow num" id="regKey"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn ghost" id="regCopy">Копіювати ключ</button>
+          <button class="btn" id="regDone">Продовжити</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.append(modal);
+  const openReg = () => {
+    $("#keyPop").classList.remove("open");
+    $("#regStep1").hidden = false; $("#regStep2").hidden = true; $("#regErr").textContent = "";
+    modal.hidden = false; $("#regName").focus();
+  };
+  window.openRegister = openReg;
+  $("#openReg").addEventListener("click", openReg);
+  $("#regClose").addEventListener("click", () => (modal.hidden = true));
+  modal.addEventListener("click", (e) => { if (e.target === modal && $("#regStep2").hidden) modal.hidden = true; });
+  const doReg = async () => {
+    const name = $("#regName").value.trim();
+    $("#regErr").textContent = "";
+    try {
+      const r = await fetch(API + "/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || r.statusText);
+      apiKey = data.api_key;
+      localStorage.setItem("apiKey", apiKey);
+      $("#regWho").textContent = data.name;
+      $("#regKey").textContent = data.api_key;
+      $("#regStep1").hidden = true; $("#regStep2").hidden = false;
+    } catch (e) { $("#regErr").textContent = e.message; }
+  };
+  $("#regGo").addEventListener("click", doReg);
+  $("#regName").addEventListener("keydown", (e) => e.key === "Enter" && doReg());
+  $("#regCopy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText($("#regKey").textContent); toast("Ключ скопійовано"); }
+    catch { toast("Виділіть ключ і скопіюйте вручну", true); }
+  });
+  $("#regDone").addEventListener("click", () => location.reload());
+
+  $("#logout").addEventListener("click", () => { localStorage.removeItem("apiKey"); location.reload(); });
+  $("#delAcc").addEventListener("click", async () => {
+    if (!confirm("Видалити обліковий запис? Ключ перестане працювати, а ваші обрані валюти і сповіщення буде видалено назавжди.")) return;
+    try { await api("/me", { method: "DELETE" }); localStorage.removeItem("apiKey"); location.reload(); }
+    catch (e) { toast(e.message, true); }
+  });
 
   $("#keyInput").value = apiKey;
   $("#keyBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#keyPop").classList.toggle("open"); $("#keyInput").focus(); });
@@ -156,14 +227,18 @@ async function boot(activeId, onReady) {
     gate.innerHTML = `
       <div class="notice">
         <div><h2>${esc(title)}</h2><div class="muted" style="margin-top:4px">${esc(text)}</div></div>
-        <button class="btn" onclick="event.stopPropagation(); document.getElementById('keyPop').classList.add('open'); document.getElementById('keyInput').focus()">Ввести ключ</button>
+        <div class="row">
+          <button class="btn ghost" onclick="event.stopPropagation(); openRegister()">Створити користувача</button>
+          <button class="btn" onclick="event.stopPropagation(); document.getElementById('keyPop').classList.add('open'); document.getElementById('keyInput').focus()">Ввести ключ</button>
+        </div>
       </div>`;
     gate.hidden = false; content.hidden = true;
   };
-  if (!apiKey) { setKeyStatus(false, "Немає ключа"); showGate("Потрібен ключ API", "Сайт працює з власним API, усі запити підписуються заголовком X-API-Key."); return; }
+  if (!apiKey) { setKeyStatus(false, "Немає ключа"); showGate("Увійдіть або створіть користувача", "Сайт працює з власним API: усі запити підписуються особистим ключем у заголовку X-API-Key. Немає ключа — створіть користувача, це займе кілька секунд."); return; }
   try {
     const me = await api("/me");
     setKeyStatus(true, me.api_key_name);
+    $("#logout").hidden = false; $("#delAcc").hidden = false; $("#openReg").hidden = true;
     gate.hidden = true; content.hidden = false;
     refreshAlertBar();
     await onReady();

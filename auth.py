@@ -5,6 +5,7 @@
     {"serhii": "5e884898da28...", "frontend": "a665a459..."}
 Навіть якщо хтось прочитає keys.json, він не дізнається самих ключів.
 
+Новий користувач може отримати ключ сам: POST /register на сайті (функція register).
 Керування ключами з консолі сервера:
     python3 auth.py new <ім'я>      створити ключ (показується один раз)
     python3 auth.py list            перелік імен ключів
@@ -14,11 +15,15 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
+import threading
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KEYS_FILE = os.environ.get("KEYS_FILE", os.path.join(BASE_DIR, "keys.json"))
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")   # ім'я користувача: латиниця, цифри, _ і -
+_lock = threading.Lock()                          # реєстрація з сайту може йти паралельно
 
 
 def hash_key(key):
@@ -56,11 +61,38 @@ def check(key):
 
 
 def create_key(name):
-    keys = load_keys()
-    key = secrets.token_urlsafe(32)   # криптографічно випадковий рядок
-    keys[name] = hash_key(key)
-    save_keys(keys)
-    return key
+    with _lock:
+        keys = load_keys()
+        key = secrets.token_urlsafe(32)   # криптографічно випадковий рядок
+        keys[name] = hash_key(key)
+        save_keys(keys)
+        return key
+
+
+def register(name):
+    """Реєстрація з сайту: створює ключ, лише якщо такого імені ще немає.
+    Повертає ключ або None, якщо ім'я зайняте."""
+    with _lock:
+        keys = load_keys()
+        if name in keys:
+            return None
+        key = secrets.token_urlsafe(32)
+        keys[name] = hash_key(key)
+        save_keys(keys)
+        return key
+
+
+def revoke(name):
+    with _lock:
+        keys = load_keys()
+        if keys.pop(name, None) is None:
+            return False
+        save_keys(keys)
+        return True
+
+
+def count():
+    return len(load_keys())
 
 
 def main(argv):
@@ -71,11 +103,9 @@ def main(argv):
         for name in load_keys():
             print(name)
     elif len(argv) >= 3 and argv[1] == "revoke":
-        keys = load_keys()
-        if keys.pop(argv[2], None) is None:
+        if not revoke(argv[2]):
             print("Такого ключа немає")
             return 1
-        save_keys(keys)
         print(f"Ключ '{argv[2]}' видалено")
     else:
         print(__doc__)
