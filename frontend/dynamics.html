@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Динаміка курсу — Курсомір</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="eyebrow">Динаміка курсу і сповіщення</div>
+      <h1>Як змінювався курс</h1>
+      <p class="lead">Графік офіційного курсу за обраний період. Нижче можна створити сповіщення на кшталт «повідом, коли долар стане дешевшим за 41 грн» — коли курс дійде до цього рівня, сайт вам про це скаже.</p>
+    </div>
+  </section>
+
+  <div class="wrap section">
+    <div id="gate" hidden></div>
+    <div id="content" hidden>
+      <div class="section-head">
+        <div class="controls">
+          <select class="select" id="code"></select>
+          <div class="chips" id="periods">
+            <button class="chip" data-d="7">7 днів</button>
+            <button class="chip active" data-d="30">30 днів</button>
+            <button class="chip" data-d="90">90 днів</button>
+            <button class="chip" data-d="365">Рік</button>
+          </div>
+        </div>
+        <a class="link" id="toConv" href="converter.html">Конвертувати →</a>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-head">
+          <div>
+            <div class="muted small" id="chartTitle">—</div>
+            <div class="big num" id="chartLast">—</div>
+          </div>
+          <div id="chartChange"></div>
+        </div>
+        <div class="chart" id="chart"></div>
+      </div>
+
+      <div class="stats" id="stats"></div>
+
+      <div class="section-head" style="margin-top:40px">
+        <div>
+          <h2>🔔 Сповіщення про курс</h2>
+          <p class="muted small" style="margin:6px 0 0; max-width:640px">Задайте валюту і рівень курсу. Щоразу, коли ви відкриваєте будь-яку сторінку сайту, він звіряє сповіщення з сьогоднішнім курсом НБУ, і ті, що спрацювали, показує жовтою смугою під меню.</p>
+        </div>
+        <span class="muted small" id="alertsInfo"></span>
+      </div>
+      <div class="alerts-grid">
+        <form class="card pad form" id="alertForm">
+          <h2 id="formTitle" style="font-size:16px">Нове сповіщення</h2>
+          <label>Валюта <select class="select" id="aCode"></select></label>
+          <label>Повідомити, коли курс
+            <div class="seg" id="aCond">
+              <button type="button" data-c="above" class="active">зросте вище ▲</button>
+              <button type="button" data-c="below">впаде нижче ▼</button>
+            </div>
+          </label>
+          <label>Рівень курсу, грн <input class="input num" id="aTarget" type="number" step="0.0001" min="0" required></label>
+          <label>Нагадування для себе <input class="input" id="aComment" maxlength="200" placeholder="Наприклад: купити долари на відпустку"></label>
+          <div class="preview" id="aPreview"></div>
+          <div class="row">
+            <button class="btn" type="submit" id="aSubmit">Створити сповіщення</button>
+            <button class="btn ghost" type="button" id="aCancel" hidden>Скасувати</button>
+          </div>
+        </form>
+        <div class="alert-list" id="alerts"></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="assets/common.js"></script>
+<script>
+let rates = {};
+let days = 30;
+let condition = "above";
+let editingId = null;
+let alertsCache = [];
+let userTyped = false;   // чи вводив користувач рівень курсу сам
+
+// ---------------- графік (SVG без бібліотек) ----------------
+function drawChart(points) {
+  const box = $("#chart");
+  const W = box.clientWidth, H = box.clientHeight;
+  const pad = { l: 58, r: 12, t: 12, b: 28 };
+  const vals = points.map(p => p.rate);
+  let min = Math.min(...vals), max = Math.max(...vals);
+  if (min === max) { min -= 0.5; max += 0.5; }
+  const span = max - min; min -= span * 0.08; max += span * 0.08;
+  const x = i => pad.l + (points.length === 1 ? 0 : i * (W - pad.l - pad.r) / (points.length - 1));
+  const y = v => pad.t + (max - v) * (H - pad.t - pad.b) / (max - min);
+  const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.rate).toFixed(1)}`).join("");
+  const area = `${line}L${x(points.length - 1).toFixed(1)},${H - pad.b}L${pad.l},${H - pad.b}Z`;
+  const up = vals[vals.length - 1] >= vals[0];
+  const color = up ? "var(--up)" : "var(--down)";
+
+  const ticks = 5;
+  let grid = "", yAxis = "";
+  for (let i = 0; i <= ticks; i++) {
+    const v = min + (max - min) * i / ticks, yy = y(v);
+    grid += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}"/>`;
+    yAxis += `<text x="${pad.l - 8}" y="${yy + 4}" text-anchor="end">${fmt(v, 2)}</text>`;
+  }
+  const xLabels = 6, step = Math.max(1, Math.floor((points.length - 1) / (xLabels - 1)));
+  let xAxis = "";
+  for (let i = 0; i < points.length; i += step) {
+    xAxis += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${points[i].date.slice(0, 5)}</text>`;
+  }
+
+  box.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="${up ? "#13865f" : "#c23b2b"}" stop-opacity=".22"/>
+        <stop offset="1" stop-color="${up ? "#13865f" : "#c23b2b"}" stop-opacity="0"/>
+      </linearGradient></defs>
+      <g class="grid">${grid}</g>
+      <path d="${area}" fill="url(#fill)"/>
+      <path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+      <g class="axis">${yAxis}${xAxis}</g>
+      <line id="cross" y1="${pad.t}" y2="${H - pad.b}" stroke="var(--ink)" stroke-dasharray="3 3" opacity="0"/>
+      <circle id="hdot" r="5" fill="${color}" stroke="#fff" stroke-width="2" opacity="0"/>
+      <rect x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent" id="hover"/>
+    </svg>
+    <div class="tip" id="tip"></div>`;
+
+  const tip = $("#tip"), cross = $("#cross"), dot = $("#hdot");
+  const hover = $("#hover");
+  const move = (e) => {
+    const rect = box.getBoundingClientRect();
+    const px = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+    const i = Math.max(0, Math.min(points.length - 1, Math.round((px - pad.l) / ((W - pad.l - pad.r) / Math.max(1, points.length - 1)))));
+    const p = points[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("opacity", ".35");
+    dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(p.rate)); dot.setAttribute("opacity", "1");
+    tip.innerHTML = `${humanDate(p.date)}<br><b>${fmt(p.rate, 4)}</b> грн`;
+    tip.style.left = x(i) + "px"; tip.style.top = y(p.rate) + "px"; tip.style.opacity = 1;
+  };
+  const leave = () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); };
+  hover.addEventListener("mousemove", move); hover.addEventListener("touchmove", move, { passive: true });
+  hover.addEventListener("mouseleave", leave);
+}
+
+let lastPoints = null;
+async function loadHistory() {
+  const code = $("#code").value;
+  history.replaceState(null, "", `?code=${code}&days=${days}`);
+  $("#toConv").href = `converter.html?from=${code}&to=UAH&amount=100`;
+  $("#chart").innerHTML = `<div class="skeleton" style="height:100%"></div>`;
+  $("#chartTitle").textContent = `${code} · ${rates[code]?.name || ""} · за ${days === 365 ? "рік" : days + " днів"}`;
+  try {
+    const h = await api(`/rates/${code}/history?days=${days}`);
+    lastPoints = h.points;
+    drawChart(h.points);
+    const s = h.stats;
+    $("#chartLast").textContent = fmt(s.last, 4) + " ₴";
+    $("#chartChange").innerHTML = changePill(s.change, s.change_pct) + `<div class="muted small" style="text-align:right;margin-top:4px">за період</div>`;
+    const minP = h.points.find(p => p.rate === s.min), maxP = h.points.find(p => p.rate === s.max);
+    $("#stats").innerHTML = [
+      ["Мінімум", fmt(s.min, 4), humanDate(minP?.date)],
+      ["Максимум", fmt(s.max, 4), humanDate(maxP?.date)],
+      ["Середній", fmt(s.avg, 4), `${h.count} значень`],
+      ["Коливання", fmt(s.max - s.min, 4), `${fmt((s.max - s.min) / s.min * 100, 2)}% від мінімуму`],
+    ].map(([k, v, d]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`).join("");
+  } catch (e) {
+    lastPoints = null;
+    $("#chart").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    $("#stats").innerHTML = ""; $("#chartLast").textContent = "—"; $("#chartChange").innerHTML = "";
+  }
+}
+
+// ---------------- сповіщення про курс ----------------
+function suggestTarget() {
+  // поки користувач нічого не ввів, підставляємо рівень на 1% від поточного курсу
+  const r = rates[$("#aCode").value];
+  if (r && !editingId && !userTyped) $("#aTarget").value = (r.rate * (condition === "above" ? 1.01 : 0.99)).toFixed(2);
+}
+
+function setCondition(c) {
+  condition = c;
+  suggestTarget();
+  $$("#aCond button").forEach(b => b.classList.toggle("active", b.dataset.c === c));
+  updatePreview();
+}
+
+// Речення-підказка під формою: що саме буде відслідковуватися
+function updatePreview() {
+  const code = $("#aCode").value, t = parseFloat($("#aTarget").value), cur = rates[code]?.rate;
+  if (!code || !t) { $("#aPreview").innerHTML = ""; return; }
+  const word = condition === "above" ? "подорожчає до" : "подешевшає до";
+  const now = (condition === "above" ? cur >= t : cur <= t);
+  $("#aPreview").innerHTML = `Сайт повідомить, коли <b>${code}</b> ${word} <b class="num">${fmt(t, 2)} ₴</b>
+    ${cur ? `<br><span class="muted">Зараз ${fmt(cur, 2)} ₴${now ? " — умова вже виконується, сповіщення спрацює одразу" : ""}</span>` : ""}`;
+}
+
+function resetForm() {
+  editingId = null;
+  $("#formTitle").textContent = "Нове сповіщення";
+  $("#aSubmit").textContent = "Створити сповіщення";
+  $("#aCancel").hidden = true;
+  $("#aComment").value = "";
+  $("#aCode").value = $("#code").value;
+  userTyped = false;
+  setCondition("above");
+}
+
+function progress(a) {
+  // наскільки поточний курс наблизився до цілі (від курсу на момент 0% до 100%)
+  if (a.current_rate == null) return 0;
+  if (a.reached) return 100;
+  const dist = Math.abs(a.target - a.current_rate) / a.target;
+  return Math.max(4, Math.round((1 - Math.min(dist, 0.1) / 0.1) * 100));
+}
+
+async function loadAlerts() {
+  const data = await api("/alerts");
+  alertsCache = data.alerts;
+  $("#alertsInfo").textContent = data.count ? `Усього ${data.count}, спрацювало ${data.reached}` : "";
+  $("#alerts").innerHTML = data.alerts.map(a => `
+    <div class="card alert ${a.reached ? "reached" : ""}">
+      <div class="ic">${a.code}</div>
+      <div>
+        <div class="t">Коли ${a.code} ${a.condition === "above" ? "зросте вище" : "впаде нижче"} <span class="num">${fmt(a.target, 2)}</span> ₴
+          &nbsp;<span class="badge ${a.reached ? "ok" : "wait"}">${a.reached ? "🔔 Спрацювало" : a.reached === null ? "Немає курсу" : "Чекаємо"}</span></div>
+        <div class="s">Зараз <span class="num">${fmt(a.current_rate, 2)}</span> ₴${a.reached || a.current_rate == null ? "" : ` · до цілі ще ${fmt(Math.abs(a.target - a.current_rate), 2)} ₴`}${a.comment ? " · " + esc(a.comment) : ""}</div>
+        <div class="progress"><span style="width:${progress(a)}%"></span></div>
+      </div>
+      <div class="acts">
+        <button class="btn ghost small" onclick="editAlert(${a.id})">Змінити</button>
+        <button class="btn danger small" onclick="deleteAlert(${a.id})" title="Видалити">✕</button>
+      </div>
+    </div>`).join("") || `<div class="card empty">Сповіщень ще немає. Створіть перше — наприклад, «повідомити, коли USD впаде нижче 40 ₴».</div>`;
+}
+
+async function editAlert(id) {
+  const a = await api(`/alerts/${id}`);
+  editingId = id;
+  $("#formTitle").textContent = `Зміна сповіщення #${id}`;
+  $("#aSubmit").textContent = "Зберегти";
+  $("#aCancel").hidden = false;
+  $("#aCode").value = a.code; $("#aTarget").value = a.target; $("#aComment").value = a.comment || "";
+  setCondition(a.condition);
+  updatePreview();
+  $("#alertForm").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function deleteAlert(id) {
+  if (!confirm("Видалити це сповіщення?")) return;
+  try {
+    await api(`/alerts/${id}`, { method: "DELETE" });
+    if (editingId === id) resetForm();
+    toast("Сповіщення видалено");
+    refreshAlertBar();
+    loadAlerts();
+  } catch (e) { toast(e.message, true); }
+}
+
+$("#alertForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = { code: $("#aCode").value, condition, target: parseFloat($("#aTarget").value), comment: $("#aComment").value };
+  try {
+    if (editingId) await api(`/alerts/${editingId}`, { method: "PUT", body: JSON.stringify(body) });
+    else await api("/alerts", { method: "POST", body: JSON.stringify(body) });
+    toast(editingId ? "Зміни збережено" : "Сповіщення створено");
+    resetForm();
+    loadAlerts();
+    refreshAlertBar();
+  } catch (err) { toast(err.message, true); }
+});
+$("#aCancel").addEventListener("click", resetForm);
+$$("#aCond button").forEach(b => b.addEventListener("click", () => setCondition(b.dataset.c)));
+$("#aTarget").addEventListener("input", () => { userTyped = true; updatePreview(); });
+$("#aCode").addEventListener("change", () => { userTyped = false; suggestTarget(); updatePreview(); });
+
+// ---------------- запуск ----------------
+async function load() {
+  const r = await api("/rates");
+  r.rates.forEach(x => rates[x.code] = x);
+  const top = ["USD", "EUR", "PLN", "GBP", "CHF", "CZK"];
+  const codes = [...top.filter(c => rates[c]), ...Object.keys(rates).filter(c => !top.includes(c))];
+  const opts = codes.map(c => `<option value="${c}">${c} — ${esc(rates[c].name)}</option>`).join("");
+  $("#code").innerHTML = opts; $("#aCode").innerHTML = opts;
+
+  const qs = new URLSearchParams(location.search);
+  if (rates[qs.get("code")?.toUpperCase()]) $("#code").value = qs.get("code").toUpperCase();
+  if ([7, 30, 90, 365].includes(+qs.get("days"))) days = +qs.get("days");
+  $$("#periods .chip").forEach(c => c.classList.toggle("active", +c.dataset.d === days));
+
+  resetForm();
+  await Promise.all([loadHistory(), loadAlerts()]);
+}
+
+$("#code").addEventListener("change", () => { loadHistory(); if (!editingId) resetForm(); });
+$$("#periods .chip").forEach(c => c.addEventListener("click", () => {
+  days = +c.dataset.d;
+  $$("#periods .chip").forEach(x => x.classList.toggle("active", x === c));
+  loadHistory();
+}));
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => lastPoints && drawChart(lastPoints), 150); });
+
+boot("dynamics", () => load().catch(e => toast(e.message, true)));
+</script>
+</body>
+</html>

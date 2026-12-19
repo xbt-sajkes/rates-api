@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Конвертер валют — Курсомір</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="eyebrow">Конвертер за курсом НБУ</div>
+      <h1>Скільки це в іншій валюті?</h1>
+      <p class="lead">Перерахунок між гривнею та будь-якою з валют НБУ. Дві іноземні валюти конвертуються через гривню за офіційним курсом.</p>
+    </div>
+  </section>
+
+  <div class="wrap section">
+    <div id="gate" hidden></div>
+    <div id="content" hidden>
+      <div class="conv-grid">
+        <div class="card conv">
+          <div class="lbl">Маю</div>
+          <div class="conv-line">
+            <input class="input amount num" id="amount" type="number" min="0" step="any" value="100" inputmode="decimal">
+            <select class="select" id="from"></select>
+          </div>
+
+          <div class="swap-row">
+            <hr><button class="swap" id="swap" title="Поміняти місцями">⇅</button><hr>
+          </div>
+
+          <div class="lbl">Отримаю</div>
+          <div class="conv-line">
+            <div class="result-box" id="result">—</div>
+            <select class="select" id="to"></select>
+          </div>
+
+          <div class="rate-note" id="rateNote"></div>
+
+          <div class="quick">
+            <div class="lbl">Швидка сума</div>
+            <div class="chips" id="quick"></div>
+          </div>
+        </div>
+
+        <div class="stack" style="display:grid; gap:20px">
+          <div class="card pad">
+            <div class="section-head" style="margin-bottom:0">
+              <h2>В обраних валютах</h2>
+              <a class="link" href="index.html">Змінити ★</a>
+            </div>
+            <ul class="others" id="others"></ul>
+          </div>
+          <div class="card pad">
+            <h2>Популярні пари</h2>
+            <div class="chips" id="pairs" style="margin-top:12px"></div>
+            <p class="muted small" style="margin:12px 0 0">Розрахунок виконує сервер: <code>GET /convert?from=…&amp;to=…&amp;amount=…</code></p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="assets/common.js"></script>
+<script>
+let rates = {};           // {"USD": {...}}
+let favorites = [];
+const QUICK = [1, 100, 500, 1000, 5000, 10000];
+const PAIRS = [["USD", "UAH"], ["EUR", "UAH"], ["UAH", "USD"], ["EUR", "USD"], ["PLN", "UAH"], ["GBP", "EUR"]];
+let seq = 0;
+
+function rateOf(code) { return code === "UAH" ? 1 : rates[code]?.rate; }
+
+async function convert() {
+  const amount = parseFloat($("#amount").value);
+  const from = $("#from").value, to = $("#to").value;
+  history.replaceState(null, "", `?from=${from}&to=${to}&amount=${$("#amount").value}`);
+  renderOthers();
+  if (!amount || amount <= 0) { $("#result").textContent = "—"; $("#rateNote").innerHTML = ""; return; }
+  const my = ++seq;
+  try {
+    const p = new URLSearchParams({ from, to, amount });
+    const c = await api("/convert?" + p);
+    if (my !== seq) return;                     // відповідь на старий запит — ігноруємо
+    $("#result").textContent = fmtMoney(c.result);
+    $("#rateNote").innerHTML = `
+      <span>1 ${from} = <span class="num">${fmt(c.rate, 4)}</span> ${to}</span>
+      <span>1 ${to} = <span class="num">${fmt(1 / c.rate, 4)}</span> ${from}</span>
+      ${c.meta.stale ? `<span style="color:var(--down)">дані з кешу</span>` : ""}`;
+  } catch (e) { $("#result").textContent = "—"; $("#rateNote").textContent = e.message; }
+}
+
+// Список "в обраних валютах" рахуємо в браузері з уже отриманих курсів
+function renderOthers() {
+  const amount = parseFloat($("#amount").value) || 0;
+  const from = $("#from").value;
+  const codes = ["UAH", ...favorites].filter(c => c !== from);
+  $("#others").innerHTML = codes.map(c => {
+    const v = amount * rateOf(from) / rateOf(c);
+    return `<li><span><span class="ccode">${c}</span> <span class="muted small">${esc(c === "UAH" ? "Гривня" : rates[c]?.name || "")}</span></span>
+                <span class="num">${Number.isFinite(v) ? fmtMoney(v) : "—"}</span></li>`;
+  }).join("");
+}
+
+function setPair(from, to) { $("#from").value = from; $("#to").value = to; convert(); }
+
+async function load() {
+  const [r, f] = await Promise.all([api("/rates"), api("/favorites")]);
+  r.rates.forEach(x => rates[x.code] = x);
+  favorites = f.favorites.map(x => x.code);
+  const top = ["UAH", "USD", "EUR", "PLN", "GBP"];
+  const all = ["UAH", ...r.rates.map(x => x.code)];
+  const ordered = [...top.filter(c => all.includes(c)), ...all.filter(c => !top.includes(c))];
+  const opts = ordered.map(c => `<option value="${c}">${c}</option>`).join("");
+  $("#from").innerHTML = opts; $("#to").innerHTML = opts;
+
+  const qs = new URLSearchParams(location.search);
+  $("#from").value = all.includes(qs.get("from")) ? qs.get("from") : "USD";
+  $("#to").value = all.includes(qs.get("to")) ? qs.get("to") : "UAH";
+  if (qs.get("amount")) $("#amount").value = qs.get("amount");
+
+  $("#quick").innerHTML = QUICK.map(n => `<button class="chip" data-n="${n}">${n.toLocaleString("uk-UA")}</button>`).join("");
+  $$("#quick .chip").forEach(b => b.addEventListener("click", () => { $("#amount").value = b.dataset.n; convert(); }));
+  $("#pairs").innerHTML = PAIRS.filter(([a, b]) => all.includes(a) && all.includes(b))
+    .map(([a, b]) => `<button class="chip" onclick="setPair('${a}','${b}')">${a} → ${b}</button>`).join("");
+  convert();
+}
+
+$("#amount").addEventListener("input", convert);
+$("#from").addEventListener("change", convert);
+$("#to").addEventListener("change", convert);
+$("#swap").addEventListener("click", () => setPair($("#to").value, $("#from").value));
+
+boot("converter", () => load().catch(e => toast(e.message, true)));
+</script>
+</body>
+</html>

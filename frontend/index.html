@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Курси валют — Курсомір</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="eyebrow">Офіційний курс Національного банку</div>
+      <h1 id="heroTitle">Курси валют</h1>
+      <p class="lead">Скільки гривень коштує одиниця іноземної валюти сьогодні, і як курс змінився порівняно з попереднім днем.</p>
+      <div class="fav-grid" id="favs"></div>
+      <div class="meta-line" id="meta"></div>
+    </div>
+  </section>
+
+  <div class="wrap section">
+    <div id="gate" hidden></div>
+    <div id="content" hidden>
+      <div class="section-head">
+        <h2>Усі валюти</h2>
+        <div class="toolbar">
+          <input class="input" id="search" placeholder="Пошук: USD, злотий, єна…">
+          <div class="chips" id="filters">
+            <button class="chip active" data-f="all">Усі</button>
+            <button class="chip" data-f="fav">★ Обрані</button>
+            <button class="chip" data-f="up">Зросли</button>
+            <button class="chip" data-f="down">Знизились</button>
+          </div>
+        </div>
+      </div>
+      <div class="card table-card">
+        <table class="rates">
+          <thead><tr>
+            <th style="width:44px"></th>
+            <th data-sort="code">Код<span class="arrow"></span></th>
+            <th data-sort="name" class="hide-sm">Валюта<span class="arrow"></span></th>
+            <th data-sort="rate" class="r">Курс, грн<span class="arrow"></span></th>
+            <th data-sort="change_pct" class="r">За день<span class="arrow"></span></th>
+            <th class="r hide-sm"></th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="muted small" id="count" style="margin-top:10px"></p>
+    </div>
+  </div>
+</main>
+
+<script src="assets/common.js"></script>
+<script>
+let rates = [];
+let filter = "all";
+let sort = { key: "code", dir: 1 };
+
+function renderFavs() {
+  const favs = rates.filter(r => r.favorite);
+  $("#favs").innerHTML = favs.map(r => `
+    <a class="fav" href="dynamics.html?code=${r.code}" title="Динаміка ${esc(r.name)}">
+      <span class="go">↗</span>
+      <div class="code">${r.code}</div>
+      <div class="name">${esc(r.name)}</div>
+      <div class="rate num">${fmt(r.rate, 2)}<small>грн</small></div>
+      ${changePill(r.change, r.change_pct)}
+    </a>`).join("") || `<div class="muted">Обраних валют немає — позначте їх зірочкою в таблиці нижче.</div>`;
+}
+
+function renderTable() {
+  const q = $("#search").value.trim().toLowerCase();
+  let list = rates.filter(r => !q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q));
+  if (filter === "fav") list = list.filter(r => r.favorite);
+  if (filter === "up") list = list.filter(r => r.change > 0);
+  if (filter === "down") list = list.filter(r => r.change < 0);
+  list.sort((a, b) => {
+    const x = a[sort.key] ?? -Infinity, y = b[sort.key] ?? -Infinity;
+    return (typeof x === "string" ? x.localeCompare(y, "uk") : x - y) * sort.dir;
+  });
+  $("#rows").innerHTML = list.map(r => `
+    <tr>
+      <td><button class="star ${r.favorite ? "on" : ""}" title="${r.favorite ? "Прибрати з обраних" : "Додати в обрані"}"
+                  onclick="toggleFav('${r.code}', ${r.favorite})">${r.favorite ? "★" : "☆"}</button></td>
+      <td><span class="ccode">${r.code}</span></td>
+      <td class="hide-sm">${esc(r.name)}</td>
+      <td class="r num">${fmt(r.rate, 4)}</td>
+      <td class="r">${changePill(r.change, r.change_pct)}</td>
+      <td class="r hide-sm"><a class="link" href="dynamics.html?code=${r.code}">Графік →</a></td>
+    </tr>`).join("") || `<tr><td colspan="6" class="empty">Нічого не знайдено</td></tr>`;
+  $("#count").textContent = `Показано ${list.length} з ${rates.length} валют`;
+  $$("th[data-sort]").forEach(th => th.querySelector(".arrow").textContent = th.dataset.sort === sort.key ? (sort.dir > 0 ? "↑" : "↓") : "");
+}
+
+function setFilter(f) {
+  filter = f;
+  $$("#filters .chip").forEach(c => c.classList.toggle("active", c.dataset.f === f));
+  renderTable();
+}
+
+async function toggleFav(code, isFav) {
+  try {
+    if (isFav) await api(`/favorites/${code}`, { method: "DELETE" });
+    else await api("/favorites", { method: "POST", body: JSON.stringify({ code }) });
+    rates.find(r => r.code === code).favorite = !isFav;
+    renderFavs(); renderTable();
+    toast(isFav ? `${code} прибрано з обраних` : `${code} додано в обрані`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function load() {
+  $("#favs").innerHTML = Array(4).fill(`<div class="fav skeleton" style="height:150px"></div>`).join("");
+  const data = await api("/rates");
+  rates = data.rates;
+  const date = rates[0]?.date;
+  $("#heroTitle").textContent = `Курси на ${humanDate(date)}`;
+  const up = rates.filter(r => r.change > 0).length, down = rates.filter(r => r.change < 0).length;
+  $("#meta").innerHTML = `
+    <span>Валют: <b>${rates.length}</b></span>
+    <span>Зросли: <b>${up}</b> · знизились: <b>${down}</b></span>
+    <span>★ — додати валюту в обрані</span>
+    <span>Порівняння з <b>${data.meta.prev_date ? humanDate(data.meta.prev_date) : "—"}</b></span>
+    ${data.meta.stale ? `<span style="color:#ffb4a8">НБУ зараз недоступний — показано збережені дані</span>` : ""}`;
+  renderFavs(); renderTable();
+}
+
+$("#search").addEventListener("input", renderTable);
+$$("#filters .chip").forEach(c => c.addEventListener("click", () => setFilter(c.dataset.f)));
+$$("th[data-sort]").forEach(th => th.addEventListener("click", () => {
+  sort = { key: th.dataset.sort, dir: sort.key === th.dataset.sort ? -sort.dir : 1 };
+  renderTable();
+}));
+
+boot("rates", () => load().catch(e => { $("#favs").innerHTML = ""; toast(e.message, true); }));
+</script>
+</body>
+</html>
